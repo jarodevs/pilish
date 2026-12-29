@@ -3512,5 +3512,180 @@ It does not depend on `default-directory' and starts no process."
       (pilish-test--kill-session-buffers root "shown")
       (delete-directory root t))))
 
+(ert-deftest pilish-test-switch-open-session-completion-and-layout ()
+  "Either pane sets recency; completing a renamed chat restores its pair."
+  (pcase-let* ((`(,a ,input-a ,proc-a) (pilish-test--make-open-session-command-buffers))
+               (`(,b ,input-b ,proc-b) (pilish-test--make-open-session-command-buffers))
+               (pilish-input-window-display 'always))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (with-current-buffer a
+            (pilish--set-chat-session-identity "/tmp/project-a/")
+            (rename-buffer "Z transcript" t)
+            (setq-local pilish--session-name "Shared title"))
+          (with-current-buffer b
+            (pilish--set-chat-session-identity "/tmp/project-b/")
+            (setq-local pilish--session-name "Shared title"))
+          (switch-to-buffer a)
+          (switch-to-buffer b)
+          (should (eq b (cdar (pilish--open-session-candidates))))
+          (switch-to-buffer input-a)
+          (bury-buffer)
+          (should (eq b (cdar (pilish--open-session-candidates))))
+          (switch-to-buffer input-a)
+          (let ((sessions (pilish--open-session-candidates)))
+            (should (equal (mapcar #'cdr sessions) (list a b)))
+            (should (equal (mapcar #'car sessions)
+                           '("Shared title  /tmp/project-a"
+                             "Shared title  /tmp/project-b")))
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (_prompt table pred require-match &rest _)
+                         (should require-match)
+                         (should (eq #'identity
+                                     (completion-metadata-get
+                                      (completion-metadata "" table pred)
+                                      'display-sort-function)))
+                         (let ((choices (all-completions "" table pred)))
+                           (should (equal choices (mapcar #'car sessions)))
+                           (car (rassq b sessions))))))
+              (switch-to-buffer (get-buffer-create "*scratch*"))
+              (call-interactively #'pilish-switch-open-session)
+              (should (eq (current-buffer) input-b))
+              (should (get-buffer-window b))
+              (select-window (get-buffer-window b))
+              ;; Select the same pair again with its updated MRU order.
+              (setq sessions (pilish--open-session-candidates))
+              (should (eq (cdar sessions) b))
+              (call-interactively #'pilish-switch-open-session)
+              (should (eq (current-buffer) input-b))
+              (should (= (length (window-list)) 2))
+              (delete-other-windows)
+              (switch-to-buffer "*scratch*")
+              (let ((pilish-input-window-display 'hidden))
+                (call-interactively #'pilish-switch-open-session)
+                (should (eq (current-buffer) b))
+                (should-not (get-buffer-window input-b))))))
+      (pilish-test--kill-live-buffers a input-a b input-b)
+      (delete-process proc-a)
+      (delete-process proc-b))))
+
+(ert-deftest pilish-test-switch-open-session-directory-completion ()
+  "Match a directory without a title prefix, after the user's styles."
+  (pcase-let ((`(,chat ,input ,proc) (pilish-test--make-open-session-command-buffers))
+              (completion-styles '(basic partial-completion emacs22)))
+    (unwind-protect
+        (progn
+          (with-current-buffer chat
+            (pilish--set-chat-session-identity (expand-file-name "~/projects/orchard/"))
+            (setq-local pilish--session-name "Cache review"))
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (_prompt table pred &rest _)
+                       (should (equal completion-styles
+                                      '(basic partial-completion emacs22 substring)))
+                       (let ((query "orchard"))
+                         (car (completion-all-completions
+                               query table pred (length query))))))
+                    ((symbol-function 'pilish-show-session) #'identity))
+            (should (eq (pilish-switch-open-session) chat)))
+          (should (equal completion-styles '(basic partial-completion emacs22))))
+      (pilish-test--kill-live-buffers chat input)
+      (delete-process proc))))
+
+(ert-deftest pilish-test-switch-open-session-on-demand ()
+  "Keep a hidden input hidden, but focus one already open for composing."
+  (pcase-let ((`(,chat ,input ,proc) (pilish-test--make-open-session-command-buffers))
+              (pilish-input-window-display 'on-demand))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (_prompt table &rest _) (car (all-completions "" table)))))
+            (pilish-switch-open-session)
+            (should (eq (current-buffer) chat))
+            (should-not (get-buffer-window input))
+            (pilish-open-input)
+            (select-window (get-buffer-window chat))
+            (pilish-switch-open-session)
+            (should (eq (current-buffer) input))
+            (pilish--maybe-hide-input-window)
+            (pilish-switch-open-session)
+            (should (eq (current-buffer) chat))
+            (should-not (get-buffer-window input))))
+      (pilish-test--kill-live-buffers chat input)
+      (delete-process proc))))
+
+(ert-deftest pilish-test-switch-open-session-short-chat ()
+  "Restore a short chat in place without replacing another window."
+  (pcase-let ((`(,chat ,input ,proc) (pilish-test--make-open-session-command-buffers))
+              (pilish-input-window-display 'always)
+              (window-min-height 4))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (let* ((other (selected-window))
+                 (original (window-buffer other))
+                 (short (split-window other -5 'below)))
+            (set-window-buffer short chat)
+            (should-not (pilish--window-can-split-for-input-p short))
+            (should (pilish--window-can-split-for-input-p other))
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (_prompt table &rest _) (car (all-completions "" table)))))
+              (pilish-switch-open-session))
+            (should (eq (window-buffer other) original))
+            (should (equal (get-buffer-window-list chat nil) (list short)))
+            (should (equal (get-buffer-window-list input nil) (list (selected-window))))))
+      (pilish-test--kill-live-buffers chat input)
+      (delete-process proc))))
+
+(ert-deftest pilish-test-switch-open-session-columns ()
+  "Align by display width, dim directories and distinguish duplicate pairs."
+  (pcase-let* ((`(,a ,input-a ,proc-a) (pilish-test--make-open-session-command-buffers))
+               (`(,b ,input-b ,proc-b) (pilish-test--make-open-session-command-buffers)))
+    (unwind-protect
+        (progn
+          (with-current-buffer a
+            (pilish--set-chat-session-identity (expand-file-name "~/one/repo/") "文"))
+          (with-current-buffer b
+            (pilish--set-chat-session-identity "/tmp/two/repo/"))
+          (let* ((sessions (pilish--open-session-candidates))
+                 (first (car (rassq a sessions))))
+            (should (equal first "文       ~/one/repo"))
+            (should (equal (car (rassq b sessions)) "Unnamed  /tmp/two/repo"))
+            (should-not (get-text-property 0 'face first))
+            (should (eq (get-text-property (string-search "~/one/repo" first) 'face first)
+                        'shadow)))
+          (with-current-buffer a
+            (pilish--set-chat-session-identity "/" "first")
+            (setq-local pilish--session-name "Review"))
+          (with-current-buffer b
+            (pilish--set-chat-session-identity "/" "second")
+            (setq-local pilish--session-name "Review"))
+          (let ((sessions (pilish--open-session-candidates)))
+            (should (equal (mapcar #'car sessions)
+                           '("Review      /" "Review <2>  /")))
+            (should-not (eq (cdar sessions) (cdadr sessions)))))
+      (pilish-test--kill-live-buffers a input-a b input-b)
+      (delete-process proc-a)
+      (delete-process proc-b))))
+
+(ert-deftest pilish-test-switch-open-session-stale-or-empty ()
+  "Reject a closed session and ignore incomplete pairs and saved observers."
+  (pcase-let ((`(,chat ,input ,proc) (pilish-test--make-open-session-command-buffers)))
+    (unwind-protect
+        (with-temp-buffer
+          (pilish-snapshot-mode)
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (_prompt table &rest _)
+                       (prog1 (car (all-completions "" table))
+                         (with-current-buffer chat (pilish--set-input-buffer nil))))))
+            (should-error (pilish-switch-open-session) :type 'user-error))
+          (should-not (pilish--open-session-candidates))
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (&rest _) (ert-fail "Unexpected prompt"))))
+            (should-error (pilish-switch-open-session) :type 'user-error)))
+      (pilish-test--kill-live-buffers chat input)
+      (delete-process proc))))
+
 (provide 'pilish-test)
 ;;; pilish-test.el ends here

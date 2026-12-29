@@ -48,6 +48,7 @@
 ;; Usage:
 ;;   M-x pilish                    Start or focus session in current project
 ;;   C-u M-x pilish                Start a named session
+;;   M-x pilish-switch-open-session  Switch among open sessions across projects
 ;;   M-x pilish-open-session-file  Open a JSONL session file as live session
 ;;   M-x pilish-toggle             Hide/show session windows in current frame
 ;;   M-x pilish-session-browser    Browse sessions (filter, switch)
@@ -359,6 +360,89 @@ CHAT-BUFFER."
   (pilish--show-session-buffers
    chat-buffer (buffer-local-value 'pilish--input-buffer chat-buffer))
   chat-buffer)
+
+(defun pilish--open-session-candidates ()
+  "Return (LABEL . CHAT) pairs in `buffer-list' order for either pane.
+Keep both aligned columns in LABEL so completion can match either one."
+  (let ((used-title-directory-pairs (make-hash-table :test #'equal))
+        (width 0)
+        rows)
+    (dolist (buffer (buffer-list))
+      (when-let* ((chat (pilish-session-chat-buffer buffer))
+                  ((not (assq chat rows)))
+                  (input (pilish-session-input-buffer chat))
+                  ((or (eq buffer chat) (eq buffer input))))
+        (let* ((dir (directory-file-name
+                     (pilish--route-preserving-abbreviate-file-name
+                      (pilish-session-directory chat))))
+               (title (cl-loop for text in (list (pilish-session-title chat)
+                                                 (pilish-session-name chat)
+                                                 "Unnamed")
+                               when (and text (not (string-blank-p text)))
+                               return (replace-regexp-in-string
+                                       "[\t\n\r]+" " " (string-trim text))))
+               (display-title title)
+               (n 1))
+          (while (gethash (cons display-title dir) used-title-directory-pairs)
+            (setq display-title (format "%s <%d>" title (cl-incf n))))
+          (puthash (cons display-title dir) t used-title-directory-pairs)
+          (setq width (max width (string-width display-title)))
+          (push (list chat display-title dir) rows))))
+    (cl-loop for (chat title dir) in (nreverse rows)
+             for padding = (- (+ width 2) (string-width title))
+             collect (cons (concat title (make-string padding ?\s)
+                                   (propertize dir 'face 'shadow))
+                           chat))))
+
+(defun pilish--show-picked-session (chat input)
+  "Redisplay CHAT and INPUT without reopening an on-demand input."
+  (let* ((input-win (get-buffer-window input))
+         (chat-win (unless input-win
+                     (when-let* ((wins (get-buffer-window-list chat nil)))
+                       (pilish--window-with-most-height wins))))
+         (chat-only (and (not input-win) (pilish--input-window-on-demand-p))))
+    ;; The shared layout falls back to another window if CHAT-WIN is too
+    ;; short.  Make room in place instead of displaying the chat twice.
+    (when (and chat-win (not chat-only)
+               (not (pilish--window-can-split-for-input-p chat-win)))
+      (let ((delta (- (* 2 window-min-height) (window-total-height chat-win))))
+        (if (= delta (window-resizable chat-win delta))
+            (window-resize chat-win delta)
+          (user-error "Not enough room to split the chat window"))))
+    (if (and chat-win chat-only)
+        (select-window chat-win)
+      (let ((pilish-input-window-display (if chat-only 'hidden 'always)))
+        (pilish-show-session chat)))
+    chat))
+
+;;;###autoload
+(defun pilish-switch-open-session ()
+  "Switch to an open Pilish session across all projects.
+Complete on session title or directory in Emacs `buffer-list' order.
+Either pane counts, so burying buffers can move a session down.
+An untitled session shows its session name or “Unnamed”.
+Keep an on-demand input hidden unless it is already visible.
+To browse saved sessions instead, use `pilish-session-browser'."
+  (interactive)
+  (let ((sessions (pilish--open-session-candidates)))
+    (unless sessions
+      (user-error "No open Pilish sessions"))
+    (let* ((completion-styles (if (memq 'substring completion-styles)
+                                  completion-styles
+                                (append completion-styles '(substring))))
+           (choice (completing-read
+                    "Switch to open Pilish session: "
+                    (lambda (string pred action)
+                      (if (eq action 'metadata)
+                          '(metadata (display-sort-function . identity)
+                                     (cycle-sort-function . identity))
+                        (complete-with-action action sessions string pred)))
+                    nil t))
+           (chat (cdr (assoc choice sessions)))
+           (input (and chat (pilish-session-input-buffer chat))))
+      (unless input
+        (user-error "Pilish session is no longer open"))
+      (pilish--show-picked-session chat input))))
 
 (defun pilish--dired-regular-file-at-point ()
   "Return Dired's regular file at point, or nil."

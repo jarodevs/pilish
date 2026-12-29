@@ -4,6 +4,7 @@ The session and tree browsers support native folding, searching, copying, and sc
 
 ## Sub-features
 
+- `switch-open-session` offers one completion per open session across projects, in Emacs buffer-list order by the first of either pane. Burying buffers can move sessions down.
 - `session-browser` folds, searches, copies, and scrolls saved-session rows. Opening gathers metadata only. The first valid nonblank search gathers full text asynchronously; later queries reuse it, and refreshes and scope changes keep collecting it until buffer death or mode reset.
 - `sessions-dir-env` selects a nonempty `PI_CODING_AGENT_SESSION_DIR` as flat local storage without a linked chat. Current project filters by saved cwd; All projects lists only that custom directory, not the default archive tree.
 - `tree-browser` applies the same native actions to projected conversation nodes.
@@ -17,6 +18,7 @@ The session and tree browsers support native folding, searching, copying, and sc
 
 ## How to get to it (user POV)
 
+- Run `M-x pilish-switch-open-session` and select an open chat by title or directory path.
 - Use the margin, `TAB`, `S-TAB`, `/`, `M-w`, and ordinary scrolling in an open session or tree browser.
 - Export `PI_CODING_AGENT_SESSION_DIR`, open `M-x pilish-session-browser` from a local project without starting Pi, and press `t` for All projects.
 - Select a closed saved session and run `M-x pilish-session-browser-switch` to resume it.
@@ -33,6 +35,8 @@ Preconditions:
 
 - The Doctor check passed. `RUN_DIR` is a new empty evidence directory.
 
+- **Switch open sessions.** Run `make test SELECTOR=pilish-test-switch-open-session 2>&1 | tee "$RUN_DIR/switch-open.log"`. Record `switch-open.exit`. All six tests must pass. They check native directory matching, aligned columns, duplicate and unnamed entries, ordering after burial, partial layouts, input visibility preferences, and stale and empty selections.
+- **Check the native picker in an isolated Emacs.** Start a session in a temporary directory ending in `orchard` and name its conversation `Cache review`. From a non-Pilish buffer with default completion styles, run `M-x pilish-switch-open-session RET orchard TAB`. Verify the completed row contains `Cache review` and the abbreviated directory, then press `RET`. Check that input is selected. With `pilish-input-window-display` set to `always`, close only the input window, split the chat window with `C-x 2`, and show `*scratch*` in one pane. Shrink the remaining chat to less than twice `window-min-height`, leaving `*scratch*` taller. Repeat the directory selection. Verify one chat, one focused input, and the original scratch window. Record the query, completed row, and final windows under `$RUN_DIR`.
 - **Drive both browsers.** Run `G1_CAPTURE="$RUN_DIR/browser-capture" ./test/run-gui-tests.sh --headless pilish-gui-test-large-browser-fold-and-copy 2>&1 | tee "$RUN_DIR/browsers.log"`. Record `browsers.exit`. Both browser modes preserve canonical folds, copied text, search state, and viewport behavior.
 - **Browse environment-selected storage without a chat.** Run `G1_CAPTURE="$RUN_DIR/env-capture" ./test/run-gui-tests.sh --headless pilish-gui-test-session-browser-env-directory-without-chat 2>&1 | tee "$RUN_DIR/env-browser.log"`. Record `env-browser.exit`. Native `M-x pilish-session-browser` shows only the current cwd's custom-directory session; native `t` shows both custom-directory projects and excludes the default-tree decoy. Both observations require no linked chat and no process start. Require `env-browser-current` and `env-browser-all` `.el` and `.png` files under `$RUN_DIR/env-capture`.
 - **Search saved text for the first time.** Run `./test/run-gui-tests.sh --headless pilish-gui-test-session-browser-first-search-from-disk 2>&1 | tee "$RUN_DIR/first-search.log"`. Record `first-search.exit`. Opening has no search corpus; `/` finds late saved text, a later missing query shows no matches, and clearing then refreshing retains full text.

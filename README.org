@@ -338,6 +338,22 @@ resolved path.  Remote directories match as written.  Run
 or focus the input window when both are visible.  =M-x pilish-toggle=
 hides and shows the session windows in the current frame.
 
+Use =M-x pilish-switch-open-session= from any buffer to switch across
+projects.  Each session appears once, in Emacs buffer-list order.  The
+first of its chat and input buffers determines its position, so burying
+buffers can move a session down.
+
+Match the session title or the full directory path (=~= for home).
+Pilish tries your completion styles first, then substring matching.  For
+example, type =orchard TAB= to match =~/projects/orchard=.  Untitled
+sessions show the name you gave the buffer pair or =Unnamed=.  A number
+distinguishes otherwise identical entries.
+
+The command focuses the input when visible.  With =on-demand= or
+=hidden=, it leaves a hidden input closed and focuses the chat instead.
+With =always=, it restores the input below the chat, enlarging a short
+chat window if necessary.  It never starts or resumes Pi.
+
 For multiple live sessions in one directory, use =C-u M-x pilish=
 and enter a name.  This names the Emacs buffer pair, not the saved
 session.  Rename the saved session with =C-c C-p N= or =/name=.
