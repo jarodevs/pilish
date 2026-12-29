@@ -415,27 +415,40 @@ Keep both aligned columns in LABEL so completion can match either one."
         (pilish-show-session chat)))
     chat))
 
+(defun pilish--affix-open-sessions (sessions keys candidates)
+  "Prefix CANDIDATES from SESSIONS with unread dots from KEYS for display."
+  (mapcar (lambda (candidate)
+            (let* ((chat (cdr (assoc candidate sessions)))
+                   (key (and (buffer-live-p chat)
+                             (with-current-buffer chat (pilish--unread-session-key)))))
+              (list candidate (pilish--unread-prefix (gethash key keys)) "")))
+          candidates))
+
 ;;;###autoload
 (defun pilish-switch-open-session ()
   "Switch to an open Pilish session across all projects.
 Complete on session title or directory in Emacs `buffer-list' order.
 Either pane counts, so burying buffers can move a session down.
 An untitled session shows its session name or “Unnamed”.
+Set `pilish-unread-directory' to show dots for unread replies.
 Keep an on-demand input hidden unless it is already visible.
 To browse saved sessions instead, use `pilish-session-browser'."
   (interactive)
   (let ((sessions (pilish--open-session-candidates)))
     (unless sessions
       (user-error "No open Pilish sessions"))
-    (let* ((completion-styles (if (memq 'substring completion-styles)
+    (let* ((keys (pilish--unread-keys))
+           (affix (and keys (apply-partially #'pilish--affix-open-sessions sessions keys)))
+           (completion-styles (if (memq 'substring completion-styles)
                                   completion-styles
                                 (append completion-styles '(substring))))
            (choice (completing-read
                     "Switch to open Pilish session: "
                     (lambda (string pred action)
                       (if (eq action 'metadata)
-                          '(metadata (display-sort-function . identity)
-                                     (cycle-sort-function . identity))
+                          `(metadata (display-sort-function . identity)
+                                     (cycle-sort-function . identity)
+                                     ,@(when affix `((affixation-function . ,affix))))
                         (complete-with-action action sessions string pred)))
                     nil t))
            (chat (cdr (assoc choice sessions)))

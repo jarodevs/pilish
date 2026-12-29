@@ -148,6 +148,54 @@
     (should (pilish-gui-test-input-window))
     (should (pilish-gui-test-verify-layout))))
 
+(ert-deftest pilish-gui-test-unread-replies ()
+  "Send, leave, browse without reading, then select the session."
+  (pilish-gui-test-with-fresh-session
+    (:backend fake :fake-scenario "prompt-lifecycle")
+    (let* ((pilish-unread-directory (make-temp-file "unread" t))
+           (chat (plist-get pilish-gui-test--session :chat-buffer))
+           (input (plist-get pilish-gui-test--session :input-buffer))
+           (key (with-current-buffer chat (pilish--unread-session-key)))
+           browser)
+      (unwind-protect
+          (progn
+            (should key)
+            (select-frame-set-input-focus (selected-frame))
+            (should (pilish-test-wait-until
+                     (lambda () (sit-for 0.05) (eq (frame-focus-state) t))
+                     5 pilish-test-poll-interval))
+            (select-window (get-buffer-window input))
+            (insert "Unread journey")
+            (execute-kbd-macro (kbd "C-c C-c C-c C-r"))
+            (setq browser (current-buffer))
+            (should (derived-mode-p 'pilish-session-browser-mode))
+            (should (pilish-gui-test-wait-for-idle))
+            (should (gethash key (pilish--unread-keys)))
+            (execute-kbd-macro (kbd "g"))
+            (should (pilish-test-wait-until
+                     (lambda ()
+                       (with-current-buffer browser
+                         (goto-char (point-min))
+                         (and (not pilish--session-browser-loading)
+                              (search-forward "Unread journey" nil t))))
+                     pilish-test-gui-timeout pilish-test-poll-interval))
+            (should (equal (get-text-property (line-beginning-position) 'line-prefix) "● "))
+            (should (string-match-p "● Unread journey" (buffer-string)))
+            (execute-kbd-macro (kbd "f f"))
+            (should (gethash key (pilish--unread-keys)))
+            (execute-kbd-macro (kbd "M-x pilish-switch-open-session RET ? TAB RET"))
+            (with-current-buffer "*Completions*"
+              (should (string-match-p "● Unnamed" (buffer-string))))
+            (should (eq (window-buffer) input))
+            (redisplay t)
+            (should-not (gethash key (pilish--unread-keys)))
+            (insert "Focused journey")
+            (execute-kbd-macro (kbd "C-c C-c"))
+            (should (pilish-gui-test-wait-for-idle))
+            (should-not (gethash key (pilish--unread-keys))))
+        (when (buffer-live-p browser) (kill-buffer browser))
+        (delete-directory pilish-unread-directory t)))))
+
 (ert-deftest pilish-gui-test-session-browser-focuses-live-session ()
   (pilish-gui-test-with-fresh-session
     (:backend fake :fake-scenario "prompt-lifecycle")

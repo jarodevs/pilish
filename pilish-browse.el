@@ -2180,6 +2180,12 @@ snapshot are included, regardless of the current view, filter, or query."
                t values))
     values))
 
+(defvar-local pilish--session-browser-unread-rows nil
+  "Map session keys to row starts in the current unread-enabled render.")
+
+(defvar pilish--session-browser-unread-keys nil
+  "Unread marker snapshot dynamically bound for a single render.")
+
 (defun pilish--session-browser-render (buf)
   "Render the session browser in BUF from its buffer-local state."
   (with-current-buffer buf
@@ -2208,6 +2214,7 @@ snapshot are included, regardless of the current view, filter, or query."
            ;; Loading/error/empty states need no live markers.  A live
            ;; path handler may start a newer fetch, so every later stage
            ;; is gated by the captured generation.
+           (pilish--session-browser-unread-keys (and filtered (pilish--unread-keys)))
            (live-paths
             (and filtered
                  (pilish--session-browser-generation-current-p
@@ -2259,6 +2266,8 @@ snapshot are included, regardless of the current view, filter, or query."
                  (pilish--session-fold-published-values items render-now))))
       (pilish--session-browser-ensure-render-current buf generation)
       (pilish--browse-begin-fold-render)
+      (setq pilish--session-browser-unread-rows
+            (and pilish--session-browser-unread-keys (make-hash-table :test #'equal)))
       (when (and prepared
                  (pilish--session-browser-generation-current-p
                   buf generation))
@@ -2441,6 +2450,14 @@ shape.  Message count and age are rendered as a right-margin overlay."
           (pilish--session-browser-ensure-render-current buf generation)
           (pilish--browse-register-fold-row
            session-section key (or depth 0) (or surface 'flat) foldable)
+          (when (and pilish--session-browser-unread-keys (not (string-empty-p heading)))
+            (let ((id (pilish--unread-key (plist-get session :id))))
+              (when id
+                (push (point) (gethash id pilish--session-browser-unread-rows)))
+              (put-text-property
+               0 1 'line-prefix
+               (pilish--unread-prefix (gethash id pilish--session-browser-unread-keys))
+               heading)))
           (magit-insert-heading heading)
           (pilish--make-margin-overlay margin-str))))))
 
@@ -3190,6 +3207,24 @@ dynamic section parent, and only then paints the newest request cleanly."
       (when-let* ((pending pilish--session-browser-pending-rerender))
         (setq pilish--session-browser-pending-rerender nil)
         (apply #'pilish--session-browser-rerender pending)))))
+
+(defun pilish--refresh-unread-browsers (key unread)
+  "Update KEY's UNREAD paint without moving browser points or marks."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when-let* ((rows pilish--session-browser-unread-rows)
+                  (starts (gethash key rows)))
+        (with-silent-modifications
+          (dolist (start starts)
+            ;; Folding prepends its margin proxy.  Retain its exact hit
+            ;; witness and replace only the trailing unread field.
+            (let* ((prefix (get-text-property start 'line-prefix))
+                   (field (pilish--unread-prefix unread)))
+              (put-text-property start (1+ start) 'line-prefix
+                                 (concat (substring prefix 0 (- (length field)))
+                                         field)))))))))
+
+(add-hook 'pilish--unread-change-functions #'pilish--refresh-unread-browsers)
 
 ;;;; Tree Browser Section Classes and Keymaps
 

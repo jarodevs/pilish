@@ -392,7 +392,7 @@ inactive branches.  Search tokens are whitespace-separated regexps
 that must all match.  Submit an empty query to clear the search.
 Press =f= to toggle between all sessions and named sessions only.
 
-A ● marks sessions with a live Pilish process in this Emacs.  Neither
+A green ● marks sessions with a live Pilish process in this Emacs.  Neither
 the marker nor the deletion guard sees sessions running in another
 Emacs or a terminal.  Check those yourself before deleting a session.
 =d= deletes a closed session after confirming its title, project,
@@ -402,6 +402,30 @@ Child forks are not deleted.
 See [[file:#session-browser-reference][Session browser views, search, and
 deletion]] for archive locations, view ordering, search scope, and the
 complete deletion rules.
+
+*** Mark unread replies
+
+To see a blue ● beside unread sessions in the saved browser and
+=M-x pilish-switch-open-session=, choose a local directory for markers:
+
+#+begin_src emacs-lisp
+(setq pilish-unread-directory (locate-user-emacs-file "pilish-unread/"))
+#+end_src
+
+Pilish marks a session when a run finishes with assistant text while
+neither its chat nor its input is selected in a focused frame.  Select
+either pane in a focused frame to clear the dot.  On terminals that
+cannot report focus, Pilish uses the pane selected by your last command.
+Browsing, filtering and searching leave the dot alone.  It is separate
+from the browser's live marker.  The picker shows it in completion lists
+that support Emacs affixation, including the built-in =?= list.
+
+Only replies observed by Pilish with a known Pi session ID count, not
+saved history, aborted runs, errors or tool output.  Each marker is an
+empty directory named by a hash of the ID.  It survives Emacs restarts
+without changing Pi's files.  Customize the =pilish-unread= face to
+change the color.  Set =pilish-unread-directory= to =nil= (the default)
+to disable tracking without deleting existing markers.
 
 *** Continue from an earlier turn
 
@@ -1237,7 +1261,7 @@ The three views have these ordering rules:
 - Most messages orders flat rows by the number of saved message
   records, tool results included, highest first.
 
-All-projects rows begin with a bounded project token in a fixed-width
+After the optional unread dot, All-projects rows show a project token in a fixed-width
 field, then the live marker, connectors, and session title.  The
 token uses the project directory's name with a host prefix for remote
 sessions (=build-host:site=).  Projects with the same directory name

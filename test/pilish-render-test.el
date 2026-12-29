@@ -25323,6 +25323,55 @@ Commands with embedded newlines should not have any lines deleted."
      '(:type "compaction_start" :reason "threshold"))
     (should (equal pilish--activity-phase "compact"))))
 
+(ert-deftest pilish-test-unread-completed-assistant-text-only ()
+  "Only final nonblank assistant text with a successful stop qualifies."
+  (dolist (reason '("stop" "length"))
+    (should (pilish--completed-text-reply-p
+             (vector (list :role "assistant" :stopReason reason
+                           :content [(:type "thinking") (:type "text" :text "ok")])))))
+  (dolist (last '(nil (:role "user") (:role "toolResult")
+                  (:role "assistant" :stopReason "stop" :content [])
+                  (:role "assistant" :stopReason "stop" :content [(:type "text" :text "  \n")])
+                  (:role "assistant" :stopReason "stop" :content [(:type "thinking" :text "x")])))
+    (should-not (pilish--completed-text-reply-p
+                 (list '(:role "assistant" :stopReason "stop" :content [(:type "text" :text "ok")])
+                       last))))
+  (dolist (reason '(nil "aborted" "error" "toolUse"))
+    (should-not (pilish--completed-text-reply-p
+                 (list (list :role "assistant" :stopReason reason
+                             :content [(:type "text" :text "partial")]))))))
+
+(ert-deftest pilish-test-unread-settlement ()
+  "Wait for an accepted settlement, not history, abort or an old identity."
+  (let* ((pilish-unread-directory (make-temp-file "unread" t))
+         (key (secure-hash 'sha256 "one"))
+         (end '(:type "agent_end" :messages
+                [(:role "assistant" :stopReason "stop" :content [(:type "text" :text "ok")])]))
+         (settled '(:type "agent_settled")))
+    (unwind-protect
+        (with-temp-buffer
+          (pilish-chat-mode)
+          (setq pilish--state (list :session-id "one"))
+          (pilish--handle-display-event end)
+          (setq pilish--aborted t)
+          (pilish--handle-display-event settled)
+          (should-not (gethash key (pilish--unread-keys)))
+          (pilish--handle-display-event end)
+          (setq pilish--state (list :session-id "two"))
+          (pilish--handle-display-event settled)
+          (should-not (gethash key (pilish--unread-keys)))
+          (should-not (gethash (pilish--unread-key "two") (pilish--unread-keys)))
+          (setq pilish--state (list :session-id "one"))
+          (pilish--handle-display-event end)
+          (should-not (gethash key (pilish--unread-keys)))
+          (setq pilish--state (list :session-id "one")) ; Background refresh.
+          (pilish--handle-display-event settled)
+          (should (gethash key (pilish--unread-keys)))
+          (pilish--set-unread key nil)
+          (pilish--handle-display-event settled)
+          (should-not (gethash key (pilish--unread-keys))))
+      (delete-directory pilish-unread-directory t))))
+
 (ert-deftest pilish-test-activity-phase-idle-only-on-agent-settled ()
   "The activity phase remains busy between agent_end and agent_settled."
   (pilish-test--with-streaming-assistant

@@ -273,9 +273,29 @@ This is a local wall-clock sample in seconds.  It survives low-level
 accepted settlement or an ownership reset.  Painted return receipts are
 ordinary transcript text and are not tracked here.")
 
+(defvar-local pilish--pending-unread-key nil
+  "Session key of the last completed text reply awaiting settlement.")
+
+(defun pilish--completed-text-reply-p (messages)
+  "Return non-nil if MESSAGES ends with a completed assistant text reply."
+  (when-let* (((or (vectorp messages) (consp messages)))
+              (count (length messages))
+              ((> count 0))
+              (reply (seq-elt messages (1- count)))
+              ((equal (plist-get reply :role) "assistant"))
+              ((member (plist-get reply :stopReason) '("stop" "length")))
+              (content (plist-get reply :content))
+              ((or (vectorp content) (consp content))))
+    (seq-some (lambda (part)
+                (and (equal (plist-get part :type) "text")
+                     (stringp (plist-get part :text))
+                     (not (string-blank-p (plist-get part :text)))))
+              content)))
+
 (defun pilish--reset-run-clock ()
   "Forget the unfinished run's start without deleting painted receipts."
-  (setq pilish--run-started-at nil))
+  (setq pilish--run-started-at nil
+        pilish--pending-unread-key nil))
 
 (defun pilish--note-run-start (time)
   "Record TIME as the current run's first observed start, if not already set."
@@ -1876,8 +1896,12 @@ Updates buffer-local state and renders display updates."
         ;; Consume the clock before fallible presentation.  The receipt belongs
         ;; before idle hooks and follow-ups, either of which may start new work.
         (let ((run-started-at pilish--run-started-at)
-              (aborted pilish--aborted))
+              (aborted pilish--aborted)
+              (key pilish--pending-unread-key))
           (pilish--reset-run-clock)
+          (when (and key (not aborted) (pilish--unread-enabled-p)
+                     (equal key (pilish--unread-session-key)))
+            (pilish--set-unread key (not (pilish--chat-focused-p (current-buffer)))))
           (when aborted
             (pilish--clear-followup-queue))
           (pilish--set-aborted nil)
@@ -1905,6 +1929,7 @@ Updates buffer-local state and renders display updates."
           (guard (plist-member event :parentToolCallId)))
      (pilish--handle-nested-tool-event event boundary-time))
     ("agent_start"
+     (setq pilish--pending-unread-key nil)
      (pilish--note-run-start boundary-time)
      (pilish--clear-live-details-state)
      (pilish--note-prompt-start)
@@ -2119,6 +2144,12 @@ Updates buffer-local state and renders display updates."
     ("compaction_end"
      (pilish--handle-compaction-end-event event))
     ("agent_end"
+     ;; A state refresh may replace :messages before settlement.  Retain
+     ;; only the eligible session key, never the reply or saved history.
+     (setq pilish--pending-unread-key
+           (and pilish-unread-directory
+                (pilish--completed-text-reply-p (plist-get event :messages))
+                (pilish--unread-session-key)))
      ;; Ordinary previews end here; nested execution obligations and their
      ;; coalesced owner paints outlive the agent loop.
      (setq pilish--pending-tool-updates

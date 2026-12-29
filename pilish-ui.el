@@ -119,6 +119,21 @@
 
 ;;;; Customization
 
+(defcustom pilish-unread-directory nil
+  "Local directory for persistent unread reply markers, or nil to disable.
+Use an absolute directory dedicated to Pilish.  Each unread session
+has an empty subdirectory named by the SHA-256 hash of its Pi ID.
+Disabling tracking leaves existing markers alone."
+  :type `(choice (const :tag "Disabled" nil)
+                 (directory :value ,(locate-user-emacs-file "pilish-unread/")))
+  :group 'pilish)
+
+(defface pilish-unread
+  '((((background dark)) :foreground "#509eff" :weight bold)
+    (t :foreground "#155ebe" :weight bold))
+  "Unread reply dot in session lists."
+  :group 'pilish)
+
 (defcustom pilish-executable '("pi")
   "Command to invoke the pi binary, as a list of strings.
 The first element is the program; remaining elements are passed
@@ -1580,11 +1595,20 @@ CHAT-BUFFER defaults to the current buffer."
         (pilish--restore-followup-queue-to-input))
       t)))
 
+(defvar-local pilish--session-transition-process nil
+  "Process allowed to complete the active session transition.")
+
+(defvar-local pilish--session-identity-state-pending nil
+  "Non-nil until a state response confirms a transition's session identity.")
+
 (defun pilish--set-process (process)
   "Set the pi RPC subprocess PROCESS for this session.
 Resets cached process version and starts a delayed version probe for
 new live processes in interactive sessions."
   (unless (eq process pilish--process)
+    ;; Only now has the provisional reload process taken ownership.
+    (when (and process (eq process pilish--session-transition-process))
+      (setq pilish--session-identity-state-pending t))
     (pilish--cancel-inactivity-timer)
     (when (processp process)
       (process-put process 'pilish-last-output-time (float-time)))
@@ -1686,12 +1710,6 @@ cannot apply older session identity or header state over a newer session view.")
 (defvar-local pilish--session-transition-active nil
   "Non-nil while a session switch or fork RPC is in flight.")
 
-(defvar-local pilish--session-transition-process nil
-  "Process allowed to complete the active session transition.")
-
-(defvar-local pilish--session-identity-state-pending nil
-  "Non-nil until a state response confirms a transition's session identity.")
-
 (defvar-local pilish--stale-extension-widgets nil
   "Keys of the widgets left by extensions that Pi is replacing.
 A successful replacement drops them; a failed one leaves them until the
@@ -1712,8 +1730,11 @@ Optional PROC may complete the transition before it becomes the current process.
   (let ((next (1+ (or pilish--session-transition-generation 0))))
     (pilish--set-session-transition-generation next)
     (setq pilish--session-transition-active t
-          pilish--session-transition-process proc
-          pilish--session-identity-state-pending t)
+          pilish--session-transition-process proc)
+    ;; A fresh reload process may be rejected before taking over.  Keep
+    ;; the original owner's confirmation (or lack of it) until adoption.
+    (when (or (null proc) (eq proc pilish--process))
+      (setq pilish--session-identity-state-pending t))
     next))
 
 (defun pilish--begin-session-replacement (&optional proc)
@@ -4174,6 +4195,105 @@ the session's input buffer."
                        (when (buffer-live-p chat-buf)
                          (pilish--force-header-line-update chat-buf)))))))
 
+;;;; Unread replies
+
+(defvar pilish--unread-change-functions nil
+  "Functions called with the session key and its new unread flag.")
+
+(defun pilish--unread-key (id)
+  "Return a safe marker name for a nonblank Pi session ID."
+  (when (and (stringp id) (not (string-blank-p id)))
+    (secure-hash 'sha256 id)))
+
+(defun pilish--unread-session-key ()
+  "Return the current chat's marker key only for a confirmed identity."
+  (unless (or pilish--session-transition-active
+              pilish--session-identity-state-pending)
+    (pilish--unread-key (plist-get pilish--state :session-id))))
+
+(defun pilish--unread-enabled-p ()
+  "Return non-nil for a configured local marker directory."
+  (and (stringp pilish-unread-directory)
+       (file-name-absolute-p pilish-unread-directory)
+       (not (file-remote-p pilish-unread-directory))))
+
+(defun pilish--unread-keys ()
+  "Read the marker directory once per list, returning nil when disabled."
+  (when (pilish--unread-enabled-p)
+    (let ((keys (make-hash-table :test #'equal)))
+      (dolist (key (ignore-errors (directory-files pilish-unread-directory nil nil t)))
+        (puthash key t keys))
+      keys)))
+
+(defun pilish--unread-prefix (unread)
+  "Return a display-only dot or matching space for UNREAD."
+  (if unread (propertize "● " 'face 'pilish-unread) "  "))
+
+(defun pilish--set-unread (key unread)
+  "Set KEY's UNREAD marker without rewriting other sessions' state."
+  (condition-case err
+      (let* ((marker (expand-file-name key pilish-unread-directory))
+             (exists (file-directory-p marker)))
+        (unless (eq unread exists)
+          (if unread (make-directory marker t) (delete-directory marker))
+          (run-hook-with-args 'pilish--unread-change-functions key unread)))
+    (file-missing nil) ; Another Emacs may have cleared the marker.
+    (error (message "Pilish unread: %s" (error-message-string err)))))
+
+(defvar pilish--unread-terminal-pane nil
+  "Window and buffer selected by the last command on a focus-blind terminal.")
+
+(defun pilish--focused-chat (frame)
+  "Return the chat selected directly or through its input in focused FRAME."
+  (let ((window (frame-selected-window frame))
+        (focus (frame-focus-state frame)))
+    (when (or (eq focus t)
+              (and (eq focus 'unknown)
+                   (eq window (car pilish--unread-terminal-pane))
+                   (eq (window-buffer window) (cdr pilish--unread-terminal-pane))))
+      (with-current-buffer (window-buffer window)
+        (when (derived-mode-p 'pilish-chat-mode 'pilish-input-mode)
+          (pilish--get-chat-buffer))))))
+
+(defun pilish--chat-focused-p (chat)
+  "Return non-nil if CHAT or its input is selected in any focused frame."
+  (seq-some (lambda (frame) (eq chat (pilish--focused-chat frame))) (frame-list)))
+
+(defun pilish--mark-chat-read ()
+  "Clear the current chat's marker after confirming focus."
+  (when-let* ((key (pilish--unread-session-key))
+              ((pilish--unread-enabled-p)))
+    (pilish--set-unread key nil)))
+
+(defun pilish--read-focused-session (&optional frame)
+  "Clear the selected session in focused FRAME, or check all on refocus."
+  (when pilish-unread-directory
+    (dolist (target (if frame (list frame) (frame-list)))
+      (when-let* ((chat (pilish--focused-chat target))
+                  ((buffer-live-p chat)))
+        (with-current-buffer chat (pilish--mark-chat-read))))))
+
+(defun pilish--unread-terminal-command ()
+  "Use real terminal input as focus evidence when focus is unknown.
+Window display alone does not count.  Never override explicit focus loss."
+  (when (or pilish-unread-directory pilish--unread-terminal-pane)
+    (let ((old pilish--unread-terminal-pane))
+      (setq pilish--unread-terminal-pane nil)
+      (when (and pilish-unread-directory
+                 (eq last-event-frame (selected-frame))
+                 (not (display-graphic-p))
+                 (eq (frame-focus-state) 'unknown)
+                 (derived-mode-p 'pilish-chat-mode 'pilish-input-mode))
+        (setq pilish--unread-terminal-pane (cons (selected-window) (window-buffer)))
+        (unless (equal old pilish--unread-terminal-pane)
+          (pilish--read-focused-session (selected-frame)))))))
+
+(add-hook 'post-command-hook #'pilish--unread-terminal-command)
+(add-hook 'window-state-change-functions #'pilish--read-focused-session)
+(add-function :after after-focus-change-function #'pilish--read-focused-session)
+
+;;;; Session identity
+
 (defvar-local pilish--announced-session-identity nil
   "Canonical session identity last reported to observers.
 See `pilish-session-identity-functions'.")
@@ -4186,6 +4306,9 @@ file or directory are not changes."
   (when (and (derived-mode-p 'pilish-chat-mode)
              (not pilish--session-transition-active)
              (not pilish--session-identity-state-pending))
+    ;; A resume can deliver the ID after the window was selected.
+    (when (and pilish-unread-directory (pilish--chat-focused-p (current-buffer)))
+      (pilish--mark-chat-read))
     (let* ((file (plist-get pilish--state :session-file))
            (directory (pilish--chat-session-directory))
            (name (buffer-name))

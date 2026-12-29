@@ -3138,6 +3138,79 @@ character all suppress the token without breaking the row."
       ;; Full name should appear, not truncated
       (should (string-match-p long-name (buffer-string))))))
 
+(ert-deftest pilish-test-unread-browser-preserves-region-and-windows ()
+  "Marker changes leave selections, window positions and sections intact."
+  (let ((pilish-unread-directory (make-temp-file "unread" t))
+        (transient-mark-mode t))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (with-temp-buffer
+            (switch-to-buffer (current-buffer))
+            (pilish-session-browser-mode)
+            (setq pilish--session-browser-items
+                  '((:id "a" :path "/test/a.jsonl" :name "Parent")
+                    (:id "b" :path "/test/b.jsonl" :name "Child"
+                     :parentSessionPath "/test/a.jsonl"))
+                  pilish--session-browser-view 'threaded)
+            (pilish--session-browser-rerender)
+            (goto-char (point-min))
+            (search-forward "Parent")
+            (let* ((other (split-window-below))
+                   (start (line-beginning-position))
+                   (end (point))
+                   (child (line-beginning-position 2))
+                   (section (magit-current-section))
+                   (hit (get-text-property start 'pilish-disclosure-hit)))
+              (should hit)
+              (set-window-point other child)
+              (set-window-start other child)
+              (push-mark start t t)
+              (dolist (id '("absent" "a"))
+                (pilish--set-unread (pilish--unread-key id) t)
+                (should (use-region-p))
+                (should (= (mark) start))
+                (should (= (point) end))
+                (should (= (window-start other) child))
+                (should (= (window-point other) child))
+                (should (eq section (magit-current-section)))
+                (should (eq hit (get-text-property start 'pilish-disclosure-hit)))
+                (should (equal (pilish--disclosure-clean-prefix
+                                (get-text-property start 'line-prefix))
+                               (if (equal id "a") "● " "  "))))
+              (pilish--set-unread (pilish--unread-key "a") nil)
+              (should (equal (pilish--disclosure-clean-prefix
+                              (get-text-property start 'line-prefix)) "  ")))))
+      (delete-directory pilish-unread-directory t))))
+
+(ert-deftest pilish-test-unread-browser-marker ()
+  "A persistent unread prefix survives filtering without changing row text."
+  (let* ((pilish-unread-directory (make-temp-file "unread" t))
+         (key (secure-hash 'sha256 "saved")))
+    (unwind-protect
+        (with-temp-buffer
+          (pilish-session-browser-mode)
+          (setq pilish--session-browser-items
+                '((:id "saved" :name "Saved" :path "/test/a.jsonl" :messageCount 2)
+                  (:id "other" :name "Other" :path "/test/b.jsonl" :messageCount 1))
+                pilish--session-browser-view 'messages)
+          (make-directory (expand-file-name key pilish-unread-directory))
+          (pilish--session-browser-rerender)
+          (goto-char (point-min))
+          (search-forward "Saved")
+          (should (equal (get-text-property (line-beginning-position) 'line-prefix) "● "))
+          (search-forward "Other")
+          (should (equal (get-text-property (line-beginning-position) 'line-prefix) "  "))
+          (should-not (string-match-p "●" (buffer-string)))
+          (setq pilish--session-browser-search-tokens '("Saved"))
+          (pilish--session-browser-rerender)
+          (should-not (string-match-p "Other" (buffer-string)))
+          (should (gethash key (pilish--unread-keys)))
+          (let ((pilish-unread-directory nil))
+            (pilish--session-browser-rerender)
+            (should-not (text-property-not-all (point-min) (point-max) 'line-prefix nil))))
+      (delete-directory pilish-unread-directory t))))
+
 (ert-deftest pilish-test-session-browser-live-marker ()
   "Sessions open in a live Pilish process get the live marker; others do not.
 Killing the process and rerendering drops the marker."

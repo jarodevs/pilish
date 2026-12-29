@@ -1817,6 +1817,34 @@ Return (OUTCOMES-BEFORE-STATE OUTCOMES TRANSITION-ACTIVE HISTORY-SHOWN)."
                   pilish-test--reload-state)
                  '(nil (nil) nil t))))
 
+(ert-deftest pilish-test-unread-reload-identity-ownership ()
+  "A provisional process cannot invalidate or confirm the surviving owner."
+  (pilish-test--with-reload-chat
+   (lambda (_chat old-proc)
+     (let ((key (pilish--unread-key "original")))
+       (dolist (response '((:success t :data (:cancelled t))
+                           (:success :false :error "rejected")))
+         (pilish-reload)
+         (should-not (pilish--unread-session-key))
+         (pilish-test--reload-respond (car pilish-test--reload-processes)
+                                      "switch_session" response)
+         (should (eq pilish--process old-proc))
+         (should (equal (pilish--unread-session-key) key)))
+       (pilish-reload)
+       (let ((new (car pilish-test--reload-processes)))
+         (pilish-test--reload-respond new "switch_session" pilish-test--reload-switched)
+         (pilish-test--reload-respond new "get_messages" '(:success t :data (:messages [])))
+         (pilish-test--reload-respond new "get_state" '(:success :false))
+         (should (eq pilish--process new))
+         (should-not (pilish--session-transition-active-p))
+         (should-not (pilish--unread-session-key))
+         ;; A second cancelled reload cannot confirm this stale identity.
+         (pilish-reload)
+         (pilish-test--reload-respond (car pilish-test--reload-processes)
+                                      "switch_session" '(:success t :data (:cancelled t)))
+         (should-not (pilish--unread-session-key)))))
+   :state '(:session-file "/tmp/test-session.jsonl" :session-id "original")))
+
 (ert-deftest pilish-test-reload-callback-reports-state-failure ()
   "A failed state refresh fails the reload and releases its transition."
   (should (equal (pilish-test--reload-history-before-state
