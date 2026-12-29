@@ -4402,6 +4402,76 @@ Binds `chat-win', `input-win' and `input-buf' for use in BODY."
            (setq-local pilish--chat-buffer chat-buf)))
        ,@body)))
 
+(ert-deftest pilish-test-hide-orphan-input-only-without-its-chat ()
+  "Keep other pairs and unlinked buffers, regardless of window placement."
+  (save-window-excursion
+    (pilish-test-with-fit-layout t
+      (let ((chat (window-buffer chat-win))
+            (extra (split-window chat-win nil 'right)))
+        (with-temp-buffer
+          (pilish-input-mode)
+          (set-window-buffer extra (current-buffer))
+          (pilish--hide-orphan-inputs (selected-frame))
+          (should (window-live-p extra)) ; Unlinked.
+          (with-temp-buffer
+            (pilish-chat-mode)
+            (let ((other-chat (current-buffer)))
+              (with-current-buffer (window-buffer extra)
+                (pilish--set-chat-buffer other-chat)))
+            ;; Move the first chat before redisplay; it still has a window.
+            (set-window-buffer (split-window input-win nil 'right) chat)
+            (set-window-buffer chat-win (get-buffer-create "*scratch*"))
+            (pilish--hide-orphan-inputs (selected-frame))
+            (should (window-live-p input-win))
+            (should-not (window-live-p extra))))))))
+
+(ert-deftest pilish-test-hide-orphan-input-last-window ()
+  "Reuse the last dedicated window without showing another input."
+  (save-window-excursion
+    (pilish-test-with-fit-layout t
+      (with-temp-buffer
+        (rename-buffer "*pilish-other-input*" t)
+        (pilish-input-mode)
+        (set-window-buffer input-win (current-buffer))
+        (set-window-buffer input-win input-buf)
+        (set-window-dedicated-p input-win 'side)
+        (delete-window chat-win)
+        (pilish--hide-orphan-inputs (selected-frame))
+        (should (window-live-p input-win))
+        (should-not (window-dedicated-p input-win))
+        (should-not (with-current-buffer (window-buffer input-win)
+                      (derived-mode-p 'pilish-input-mode)))
+        (should (buffer-live-p input-buf))))))
+
+(ert-deftest pilish-test-hide-orphan-input-no-eligible-history ()
+  "Fall back to scratch when no previous buffer can be shown."
+  (save-window-excursion
+    (pilish-test-with-fit-layout t
+      (let ((switch-to-prev-buffer-skip-regexp ".*"))
+        (with-current-buffer (window-buffer chat-win)
+          (rename-buffer "*pilish-hidden-chat*" t))
+        (set-window-buffer input-win (window-buffer chat-win))
+        (set-window-buffer input-win input-buf)
+        (should (assq (window-buffer chat-win) (window-prev-buffers input-win)))
+        (delete-window chat-win)
+        (pilish--hide-orphan-inputs (selected-frame))
+        (should (eq (window-buffer input-win) (get-buffer "*scratch*")))))))
+
+(ert-deftest pilish-test-hide-orphan-input-respects-skip-function ()
+  "Honor a user skip function when choosing a replacement buffer."
+  (save-window-excursion
+    (pilish-test-with-fit-layout t
+      (with-temp-buffer
+        (rename-buffer "*pilish-excluded*" t)
+        (let* ((excluded (current-buffer))
+               (switch-to-prev-buffer-skip
+                (lambda (_window buffer _bury) (eq buffer excluded))))
+          (set-window-buffer input-win excluded)
+          (set-window-buffer input-win input-buf)
+          (delete-window chat-win)
+          (pilish--hide-orphan-inputs (selected-frame))
+          (should-not (memq (window-buffer input-win) (list excluded input-buf))))))))
+
 (defun pilish-test--fit-chrome (window)
   "Return WINDOW's header and mode line rows."
   (- (window-total-height window) (window-body-height window)))

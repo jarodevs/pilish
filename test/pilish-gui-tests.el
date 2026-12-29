@@ -148,6 +148,50 @@
     (should (pilish-gui-test-input-window))
     (should (pilish-gui-test-verify-layout))))
 
+(ert-deftest pilish-gui-test-hide-orphan-input ()
+  "Leaving chat hides only this frame's input and keeps the draft."
+  (pilish-gui-test-with-fresh-session
+    (:backend fake :fake-scenario "prompt-lifecycle")
+    (let* ((chat (window-buffer (pilish-gui-test-chat-window)))
+           (input (window-buffer (pilish-gui-test-input-window)))
+           (original (selected-frame))
+           other)
+      (select-window (get-buffer-window input))
+      (execute-kbd-macro (kbd "d r a f t C-b C-x o"))
+      (should (eq (current-buffer) chat))
+      (switch-to-buffer "*scratch*")
+      (redisplay t)
+      (should-not (get-buffer-window input))
+      (should (equal (buffer-name) "*scratch*"))
+      (pilish-show-session chat)
+      (redisplay t)
+      (should (eq (current-buffer) input))
+      (should (equal (buffer-string) "draft"))
+      (should (= (point) 5))
+      (unwind-protect
+          (progn
+            (setq other (make-frame))
+            (with-selected-frame other
+              (pilish-show-session chat))
+            (select-window (get-buffer-window input original))
+            (execute-kbd-macro (kbd "C-x o C-x 0"))
+            (redisplay t)
+            (should (eq (selected-frame) original))
+            (should (one-window-p))
+            (should-not (get-buffer-window chat original))
+            (should-not (get-buffer-window input original))
+            ;; Explicitly displaying input alone also leaves no orphan.
+            (execute-kbd-macro (kbd "C-x 2"))
+            (switch-to-buffer input)
+            (redisplay t)
+            (should (one-window-p))
+            (should-not (get-buffer-window input original))
+            (should (get-buffer-window chat other))
+            (should (get-buffer-window input other))
+            (should (pilish-gui-test-session-active-p)))
+        (when (frame-live-p other)
+          (delete-frame other))))))
+
 (ert-deftest pilish-gui-test-session-browser-focuses-live-session ()
   (pilish-gui-test-with-fresh-session
     (:backend fake :fake-scenario "prompt-lifecycle")

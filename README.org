@@ -516,6 +516,13 @@ Choose one of three input window display styles:
 ;; (setopt pilish-input-window-display 'hidden)
 #+end_src
 
+In all three styles, the input stays visible only while its chat is on
+the same frame.  Closing the last chat window or switching it to another
+buffer hides the input on that frame.  Opening the input alone with
+=C-x b= also hides it again.  If it is the only window left, Pilish shows
+another buffer instead of closing the frame or tab.  Your draft stays in
+the input buffer.  Return to the chat and press =i= to continue editing.
+
 ** Header placement
 
 The session header line sits at the top of the chat window by
@@ -1465,9 +1472,10 @@ Every input window Pilish opens for a chat window comes from
 =pilish-split-input-window=, which calls
 =pilish-split-input-window-function=.  The default puts the input below
 the chat.  Window managers that arrange chat and input windows
-themselves can wrap or replace it.  =fit= sizing and automatic height
-maintenance apply only to an input window directly below its chat, so a
-custom layout sizes its own windows:
+themselves can wrap or replace it.  Keep both windows on the same
+frame.  =fit= sizing and automatic height maintenance apply only to
+an input window directly below its chat, so a custom layout sizes its
+own windows:
 
 #+begin_src emacs-lisp
 (add-function :around pilish-split-input-window-function

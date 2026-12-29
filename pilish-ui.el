@@ -1246,6 +1246,7 @@ Reserve at least one left column and preserve each window's larger margins."
   ;; The chat window hosts the session header line unless
   ;; `pilish-header-line-location' assigns it to the input window.
   (pilish--apply-header-line-location)
+  (add-hook 'window-state-change-functions #'pilish--hide-orphan-inputs)
   (add-hook 'window-size-change-functions
             #'pilish--maybe-rebalance-windows)
   (add-hook 'pre-command-hook #'pilish--record-command-followers)
@@ -2850,6 +2851,40 @@ Leave custom layouts to their window manager.  Intended for
                   (input-win (pilish--paired-input-window win input-buf)))
         (pilish--rebalance-input-window win input-win)))))
 
+(defun pilish--replace-orphan-input (win chat)
+  "Reuse WIN without bringing back CHAT or showing another input."
+  (set-window-dedicated-p win nil)
+  (let* ((input (window-buffer win))
+         (skip (if (eq switch-to-prev-buffer-skip 'this)
+                   (window-frame win)
+                 switch-to-prev-buffer-skip))
+         (switch-to-prev-buffer-skip
+          (lambda (window buffer bury)
+            (or (eq buffer chat)
+                (with-current-buffer buffer (derived-mode-p 'pilish-input-mode))
+                (cond ((functionp skip) (funcall skip window buffer bury))
+                      (skip (get-buffer-window buffer skip)))))))
+    (switch-to-prev-buffer win t)
+    ;; Emacs can return a skipped candidate without displaying it.
+    (when (eq (window-buffer win) input)
+      (set-window-buffer win (get-buffer-create "*scratch*")))))
+
+(defun pilish--hide-orphan-inputs (frame)
+  "Hide linked input windows whose chat is no longer visible on FRAME.
+Check the finished layout at redisplay, not intermediate buffer changes
+while switching sessions.  Leave the input buffers and drafts intact."
+  (dolist (win (window-list frame 'no-mini))
+    (when-let* (((window-live-p win))
+                (chat (with-current-buffer (window-buffer win)
+                        (and (derived-mode-p 'pilish-input-mode)
+                             (pilish--get-chat-buffer))))
+                ((not (get-buffer-window chat frame))))
+      (if (and (not (window-parameter win 'window-atom))
+               (eq (window-deletable-p win) t))
+          (delete-window win)
+        ;; Never delete a frame, tab or atomic group to hide one input.
+        (pilish--replace-orphan-input win chat)))))
+
 (defun pilish--windows-by-height (&optional windows)
   "Return live WINDOWS sorted by descending height.
 If WINDOWS is nil, use all non-minibuffer windows in the selected frame."
@@ -2948,12 +2983,13 @@ here.  The default splits CHAT-WIN and puts the input below it.
 
 Window managers that keep chat and input windows in their own
 arrangement wrap or replace the default with `add-function'.  The
-function may place the window anywhere.  Pilish passes only chat
-windows at least twice `window-min-height' tall.  `fit' sizing and
-automatic height maintenance (see `pilish-input-window-height') apply
-only to an input window directly below its chat window; custom layouts
-own their sizing.  When several input windows are visible, Pilish
-prefers the one below the selected chat window.")
+function may place the window anywhere on the chat's frame.  Pilish
+passes only chat windows at least twice `window-min-height' tall.
+`fit' sizing and automatic height maintenance (see
+`pilish-input-window-height') apply only to an input window directly
+below its chat window; custom layouts own their sizing.  When several
+input windows are visible, Pilish prefers the one below the selected
+chat window.")
 
 (defun pilish-split-input-window (chat-win input-buf)
   "Show INPUT-BUF in a new window for CHAT-WIN and return that window.
