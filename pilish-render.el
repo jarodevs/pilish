@@ -1901,7 +1901,7 @@ Updates buffer-local state and renders display updates."
           (pilish--reset-run-clock)
           (when (and key (not aborted) (pilish--unread-enabled-p)
                      (equal key (pilish--unread-session-key)))
-            (pilish--set-unread key (not (pilish--chat-focused-p (current-buffer)))))
+            (pilish--set-unread key (not (pilish--chat-read-p))))
           (when aborted
             (pilish--clear-followup-queue))
           (pilish--set-aborted nil)

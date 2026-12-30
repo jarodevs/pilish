@@ -25372,6 +25372,32 @@ Commands with embedded newlines should not have any lines deleted."
           (should-not (gethash key (pilish--unread-keys))))
       (delete-directory pilish-unread-directory t))))
 
+(ert-deftest pilish-test-unread-settlement-focused-history ()
+  "A selected chat is not read while point remains in history."
+  (let ((pilish-unread-directory (make-temp-file "unread" t))
+        (end '(:type "agent_end" :messages
+               [(:role "assistant" :stopReason "stop" :content [(:type "text" :text "ok")])]))
+        (settled '(:type "agent_settled")))
+    (unwind-protect
+        (save-window-excursion
+          (with-temp-buffer
+            (switch-to-buffer (current-buffer))
+            (pilish-chat-mode)
+            (setq pilish--state (list :session-id "one"))
+            (let ((inhibit-read-only t)) (insert "History\nLast reply\n\n"))
+            (goto-char (point-min))
+            (cl-letf (((symbol-function 'frame-focus-state) (lambda (&rest _) t)))
+              (pilish--handle-display-event end)
+              (pilish--handle-display-event settled)
+              (should (pilish--chat-unread-p))
+              (should (= (point) (point-min)))
+              (forward-line 1)
+              (forward-char 2)
+              (pilish--handle-display-event end)
+              (pilish--handle-display-event settled)
+              (should-not (pilish--chat-unread-p)))))
+      (delete-directory pilish-unread-directory t))))
+
 (ert-deftest pilish-test-activity-phase-idle-only-on-agent-settled ()
   "The activity phase remains busy between agent_end and agent_settled."
   (pilish-test--with-streaming-assistant
