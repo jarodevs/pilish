@@ -124,6 +124,8 @@ of the suite."
                  #'pilish-session-browser-rename))
      (should (eq (lookup-key map "d")
                  #'pilish-session-browser-delete))
+     (should (eq (lookup-key map "u")
+                 #'pilish-session-browser-unmark))
      (should (eq (lookup-key map "?")
                  #'pilish-session-browser-dispatch))
      (should (eq (lookup-key map "h")

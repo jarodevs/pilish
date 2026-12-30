@@ -73,7 +73,7 @@
 ;;   RET     switch to the selected session, or in the tree browser
 ;;           continue from the selected turn
 ;;   Every   documented browser key — section motion, folding, parent,
-;;          views, filters, search, scope, rename, delete, refresh,
+;;          views, filters, search, scope, rename, delete, unmark, refresh,
 ;;          dispatch, RET — is also rebound
 ;;          in motion state, because the Evil and evil-collection
 ;;          keymap stack would otherwise swallow the letters:
@@ -134,6 +134,7 @@
 (declare-function pilish-session-browser-search "pilish-browse")
 (declare-function pilish-session-browser-rename "pilish-browse")
 (declare-function pilish-session-browser-delete "pilish-browse")
+(declare-function pilish-session-browser-unmark "pilish-browse")
 (declare-function pilish-session-browser-switch "pilish-browse")
 (declare-function pilish-session-browser-dispatch "pilish-browse" nil t)
 (declare-function pilish-tree-browser-cycle-filter "pilish-browse")
@@ -356,6 +357,7 @@ options `pilish-evil-chat-state',
     "/" #'pilish-session-browser-search
     "r" #'pilish-session-browser-rename
     "d" #'pilish-session-browser-delete
+    "u" #'pilish-session-browser-unmark
     "?" #'pilish-session-browser-dispatch
     "h" #'pilish-session-browser-dispatch
     "g" #'pilish-browse-refresh

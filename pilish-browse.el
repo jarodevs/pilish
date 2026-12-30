@@ -1791,6 +1791,7 @@ walking every hidden row."
     (define-key map (kbd "t") #'pilish-session-browser-toggle-scope)
     (define-key map (kbd "r") #'pilish-session-browser-rename)
     (define-key map (kbd "d") #'pilish-session-browser-delete)
+    (define-key map (kbd "u") #'pilish-session-browser-unmark)
     (define-key map (kbd "RET") #'pilish-session-browser-switch)
     (define-key map (kbd "?") #'pilish-session-browser-dispatch)
     (define-key map (kbd "h") #'pilish-session-browser-dispatch)
@@ -1873,6 +1874,9 @@ New browser buffers start from
   "When non-nil, show only named sessions.
 New browser buffers start from
 `pilish-session-browser-default-named-only'.")
+
+(defvar-local pilish--session-browser-delete-marks nil
+  "Alist of canonical keys and marked session items in this scan.")
 
 (defvar-local pilish--session-browser-items nil
   "Session items from the last `--browse-load-sessions' callback.")
@@ -1958,7 +1962,8 @@ browser's state on the real rendering path."
    ["Actions"
     ("RET" "switch" pilish-session-browser-switch)
     ("r" "rename" pilish-session-browser-rename)
-    ("d" "delete" pilish-session-browser-delete)
+    ("d" "mark / delete marked" pilish-session-browser-delete)
+    ("u" "unmark" pilish-session-browser-unmark)
     ("g" "refresh" pilish-browse-refresh)
     ("q" "quit" quit-window)]
    ["View & Filter"
@@ -2370,8 +2375,8 @@ actions resolve the raw retained spelling through
 PREFIX is the Threaded-view connector — the empty string for a family
 root, gutters and a branch for descendants.  A nil PREFIX renders a
 flat row, where a forked session gets a \"fork:\" prefix instead.
-In All projects scope the row leads with its bounded project token
-looked up in FIELDS by SESSION's key (see
+Deletion marks precede the row.  In All projects scope the row leads
+with its bounded project token looked up in FIELDS by SESSION's key (see
 `pilish--session-project-fields' — the placeholder token keeps the
 field reserved when the recorded cwd was rejected), padded to the
 fixed token width, followed by a two-column live field, and only
@@ -2403,6 +2408,10 @@ shape.  Message count and age are rendered as a right-margin overlay."
            (t "")))
          (heading
           (concat
+           (when pilish--session-browser-delete-marks
+             (if (assoc key pilish--session-browser-delete-marks)
+                 (pilish--propertize-face "D " 'error)
+               "  "))
            (if token
                ;; All projects: the bounded token field, the fixed
                ;; two-column live field, and only then unbounded
@@ -2469,6 +2478,9 @@ state are unconfirmed and hide the total."
                                      (pilish--session-scope-label scope))
                              (format "view:%s"
                                      (pilish--session-view-label view)))
+                       (when pilish--session-browser-delete-marks
+                         (list (format "%d marked"
+                                       (length pilish--session-browser-delete-marks))))
                        (and named '("named-only"))
                        (and query (list (format "/%s" query)))
                        (and count-visible-p
@@ -2676,39 +2688,28 @@ path."
      (error nil))
    "unknown"))
 
-(defun pilish--session-direct-child-items (parent items)
-  "Return PARENT's known direct child sessions in ITEMS.
-Both sides use the canonical family identity established by
-`pilish--session-item-key' and `pilish--thread-parent-identity'.
-Equivalent path aliases therefore match and duplicate child aliases
-count once.  Grandchildren are deliberately absent: deleting a
-session does not cascade, and direct children become roots only when
-the parent no longer appears elsewhere in the archive."
-  (let* ((memo (make-hash-table :test 'equal))
-         (parent-key
-          (condition-case nil
-              (pilish--session-item-key parent memo)
-            (error nil)))
-         (seen (make-hash-table :test 'equal))
-         children)
-    (when (stringp parent-key)
-      (dolist (item items)
-        (condition-case nil
-            (let* ((key (pilish--session-item-key item memo))
-                   (parent-identity
-                    (or (plist-get item :canonicalParentSession)
-                        (pilish--thread-parent-identity
-                         (plist-get item :parentSessionPath) key memo
-                         (pilish--session-parent-anchor item)))))
-              (when (and (stringp key)
-                         (equal parent-identity parent-key)
-                         (not (equal key parent-key))
-                         (not (gethash key seen)))
-                (puthash key t seen)
-                (push item children)))
-          ;; One malformed item cannot suppress warnings for the rest
-          ;; of the already loaded snapshot.
-          (error nil))))
+(defun pilish--session-direct-child-items (marks items)
+  "Return unmarked direct children of MARKS in the full snapshot ITEMS.
+Use canonical identity for both relationships and deduplication."
+  (let ((memo (make-hash-table :test 'equal))
+        (parents (make-hash-table :test 'equal))
+        (seen (make-hash-table :test 'equal))
+        children)
+    (dolist (mark marks)
+      (puthash (car mark) t parents))
+    (dolist (item items)
+      (condition-case nil
+          (let* ((key (pilish--session-item-key item memo))
+                 (parent (or (plist-get item :canonicalParentSession)
+                             (pilish--thread-parent-identity
+                              (plist-get item :parentSessionPath) key memo
+                              (pilish--session-parent-anchor item)))))
+            (when (and (stringp key) (gethash parent parents)
+                       (not (gethash key parents)) (not (gethash key seen)))
+              (puthash key t seen)
+              (push item children)))
+        ;; One malformed item cannot suppress warnings for the rest.
+        (error nil)))
     (nreverse children)))
 
 (defun pilish--session-delete-child-warning (children)
@@ -2759,74 +2760,84 @@ sanitized, display-bounded, and truthfully ellipsized."
      (pilish--session-delete-child-warning children)
      " Continue? ")))
 
-(defun pilish-session-browser-delete ()
-  "Delete the session at point after contextual confirmation.
-The prompt leads with whether Emacs will move the file to trash or
-permanently delete it, then identifies the display-bounded human
-session name and project and reports known direct child forks from the
-full loaded snapshot.  Children are not cascade-deleted; they appear
-as roots if the parent no longer appears elsewhere in the archive,
-while deeper descendants retain their own parents.  Live/child matching
-uses canonical identity, but `delete-file' receives the selected raw
-pathname, preserving symlink and file-handler semantics.
+(defun pilish--session-delete-check (mark)
+  "Reject MARK if its saved identity is live or its raw path changed."
+  (pilish--browse-ensure-session-closed (car mark))
+  (unless (equal (car mark)
+                 (ignore-errors
+                   (pilish--canonical-session-path (plist-get (cdr mark) :path))))
+    (user-error "Selected session changed while awaiting confirmation")))
 
-Refuse a session used by a live Pilish process before prompting and
-check that identity again after confirmation.  Also recompute the
-selected pathname's canonical identity and reject an observed change,
-such as a symlink retargeted while the prompt was active.  This is a
-best-effort observation, not locking: it cannot detect a same-path
-replacement that preserves the canonical spelling, and an independent
-writer can still change the path between this check and `delete-file'.
-Live detection
-covers only Pilish processes in this Emacs, not another Emacs or a
-system-wide process.  Cancellation and a signaled `delete-file' leave
-the browser snapshot unrefreshed; success refreshes through the existing
-scan path."
+(defun pilish--session-browser-delete-marked ()
+  "Confirm and delete the marked sessions, refreshing after any success."
+  (let* ((marks pilish--session-browser-delete-marks)
+         (items pilish--session-browser-items)
+         (trash-p (and delete-by-moving-to-trash t))
+         (count (length marks))
+         (single (and (= count 1) (cdar marks)))
+         (name (if single
+                   (pilish--session-delete-prompt-component
+                    (pilish--session-display-name single)
+                    pilish--session-delete-name-width)
+                 (format "%d session files" count)))
+         deleted)
+    (dolist (mark marks)
+      (pilish--browse-ensure-session-closed (car mark)))
+    (let* ((children (pilish--session-direct-child-items marks items))
+           (prompt (if single
+                       (pilish--session-delete-prompt single items children trash-p)
+                     (concat (format (if trash-p
+                                         "Move %d marked session files to trash."
+                                       "Permanently delete %d marked session files.")
+                                     count)
+                             (pilish--session-delete-child-warning children)
+                             " Continue? "))))
+      (when (y-or-n-p prompt)
+        (unless (eq marks pilish--session-browser-delete-marks)
+          (user-error "Session marks changed while awaiting confirmation"))
+        ;; Reject a changed batch before touching even its first file.
+        (mapc #'pilish--session-delete-check marks)
+        (unwind-protect
+            (dolist (mark marks)
+              ;; File handlers during preflight or deletion can change targets.
+              (unless single (pilish--session-delete-check mark))
+              ;; Preserve the selected spelling (including symlinks) and
+              ;; the policy named in the prompt, even across callbacks.
+              (let ((delete-by-moving-to-trash trash-p))
+                (delete-file (plist-get (cdr mark) :path) trash-p))
+              (setq deleted t))
+          (when deleted (pilish--session-browser-fetch-and-render)))
+        (if trash-p
+            (message "Pi: Moved %s to trash" name)
+          (message "Pi: Permanently deleted %s" name))))))
+
+(defun pilish-session-browser-delete ()
+  "Mark the session at point, or confirm deletion of all marked sessions.
+Marks include folded and filtered rows and expire on a new disk scan.
+Use `pilish-session-browser-unmark' to remove a mark.  Child forks are
+not deleted unless explicitly marked.  Live checks cover this Emacs
+only; canonical path checks do not lock files against other writers."
   (interactive)
   (if-let* ((session (pilish--session-browser-item-at-point))
-            (raw-path (pilish--session-browser-path-at-point)))
-      (let* ((trash-p (and delete-by-moving-to-trash t))
-             ;; Matching is canonical, but destructive action is not:
-             ;; `delete-file' must receive the raw retained pathname so
-             ;; symlinks and file-name handlers keep Emacs semantics.
-             (identity (or (condition-case nil
-                               (pilish--session-item-key session)
-                             (error nil))
-                           raw-path))
-             (children nil)
-             (name
-              (pilish--session-delete-prompt-component
-               (pilish--session-display-name session)
-               pilish--session-delete-name-width)))
-        ;; This first identity check must precede the prompt.
-        (pilish--browse-ensure-session-closed identity)
-        (setq children
-              (pilish--session-direct-child-items
-               session pilish--session-browser-items))
-        (when (y-or-n-p
-               (pilish--session-delete-prompt
-                session pilish--session-browser-items children trash-p))
-          ;; A process can open the identity while confirmation is active.
-          (pilish--browse-ensure-session-closed identity)
-          ;; Observe the selected path again to catch a canonical retarget,
-          ;; such as a symlink changed to another target while the prompt was
-          ;; active.  This is not locking: same-path replacement preserving
-          ;; the canonical spelling and a change after this check remain
-          ;; possible for independent writers.
-          (unless (equal identity
-                         (condition-case nil
-                             (pilish--canonical-session-path raw-path)
-                           (error nil)))
-            (user-error "Selected session changed while awaiting confirmation"))
-          ;; Keep the policy named by the prompt stable even if Lisp run
-          ;; from the minibuffer changed the global option meanwhile.
-          (let ((delete-by-moving-to-trash trash-p))
-            (delete-file raw-path trash-p))
-          (pilish--session-browser-fetch-and-render)
-          (if trash-p
-              (message "Pi: Moved %s to trash" name)
-            (message "Pi: Permanently deleted %s" name))))
+            (key (pilish--session-item-key session)))
+      (if (assoc key pilish--session-browser-delete-marks)
+          (pilish--session-browser-delete-marked)
+        (pilish--browse-ensure-session-closed key)
+        (push (cons key session) pilish--session-browser-delete-marks)
+        (pilish--session-browser-rerender)
+        (message "Pi: %d marked; d on a marked session to delete, u to unmark"
+                 (length pilish--session-browser-delete-marks)))
     (message "Pi: No session at point")))
+
+(defun pilish-session-browser-unmark ()
+  "Remove the deletion mark from the session at point."
+  (interactive)
+  (when-let* ((session (pilish--session-browser-item-at-point))
+              (key (pilish--session-item-key session))
+              (mark (assoc key pilish--session-browser-delete-marks)))
+    (setq pilish--session-browser-delete-marks
+          (remq mark pilish--session-browser-delete-marks))
+    (pilish--session-browser-rerender)))
 
 (defun pilish--browse-clean-session-name (name)
   "Return NAME cleaned for a session_info append.
@@ -3086,6 +3097,8 @@ across the cycle the final render would find nothing under point to
 restore (E2E defect A4).  A refresh issued while another fetch is
 still loading finds no sections to capture and reuses the in-flight
 cycle's anchor (see `pilish--session-browser-fetch-anchor')."
+  ;; Never transfer a destructive selection to a new archive snapshot.
+  (setq pilish--session-browser-delete-marks nil)
   (let* ((buf (current-buffer))
          ;; Claim the generation before rendering: rendering can invoke
          ;; file-name handlers through live-session identity lookup, and

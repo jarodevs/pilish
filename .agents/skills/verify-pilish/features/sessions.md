@@ -5,6 +5,7 @@ The session and tree browsers support native folding, searching, copying, and sc
 ## Sub-features
 
 - `session-browser` folds, searches, copies, and scrolls saved-session rows. Opening gathers metadata only. The first valid nonblank search gathers full text asynchronously; later queries reuse it, and refreshes and scope changes keep collecting it until buffer death or mode reset.
+- `session-delete` marks closed sessions with `D`, unmarks individual rows, and confirms all marks together.
 - `sessions-dir-env` selects a nonempty `PI_CODING_AGENT_SESSION_DIR` as flat local storage without a linked chat. Current project filters by saved cwd; All projects lists only that custom directory, not the default archive tree.
 - `tree-browser` applies the same native actions to projected conversation nodes.
 - `session-resume` selects a closed saved session in the real browser, invokes its switch command, and rebuilds the chat history.
@@ -19,6 +20,7 @@ The session and tree browsers support native folding, searching, copying, and sc
 
 - Use the margin, `TAB`, `S-TAB`, `/`, `M-w`, and ordinary scrolling in an open session or tree browser.
 - Export `PI_CODING_AGENT_SESSION_DIR`, open `M-x pilish-session-browser` from a local project without starting Pi, and press `t` for All projects.
+- Press `d` on two closed rows, `d n` on a marked row to decline, `u` to unmark, `d` to mark again, then `d y` on the other marked row.
 - Select a closed saved session and run `M-x pilish-session-browser-switch` to resume it.
 - With two live sessions in one Emacs, press `C-c C-r` in one input window and `RET` on another row marked `●`.
 - Register an observer with `pilish-session-identity-functions`, use `C-c C-n`, then open the original file with `pilish-open-session-file`.
@@ -35,6 +37,7 @@ Preconditions:
 
 - **Drive both browsers.** Run `G1_CAPTURE="$RUN_DIR/browser-capture" ./test/run-gui-tests.sh --headless pilish-gui-test-large-browser-fold-and-copy 2>&1 | tee "$RUN_DIR/browsers.log"`. Record `browsers.exit`. Both browser modes preserve canonical folds, copied text, search state, and viewport behavior.
 - **Browse environment-selected storage without a chat.** Run `G1_CAPTURE="$RUN_DIR/env-capture" ./test/run-gui-tests.sh --headless pilish-gui-test-session-browser-env-directory-without-chat 2>&1 | tee "$RUN_DIR/env-browser.log"`. Record `env-browser.exit`. Native `M-x pilish-session-browser` shows only the current cwd's custom-directory session; native `t` shows both custom-directory projects and excludes the default-tree decoy. Both observations require no linked chat and no process start. Require `env-browser-current` and `env-browser-all` `.el` and `.png` files under `$RUN_DIR/env-capture`.
+- **Delete marked sessions.** Run `G1_CAPTURE="$RUN_DIR/delete-capture" ./test/run-gui-tests.sh --headless pilish-gui-test-session-browser-delete-marks 2>&1 | tee "$RUN_DIR/delete.log"`. Record `delete.exit`. Require `delete-before`, `delete-marked`, `delete-prompt`, `delete-cancelled`, and `delete-after` `.el` and `.png` files under `$RUN_DIR/delete-capture`. The prompt counts two files, cancellation retains both marks and all three files, and confirmation removes only the marked pair from disk and the browser.
 - **Search saved text for the first time.** Run `./test/run-gui-tests.sh --headless pilish-gui-test-session-browser-first-search-from-disk 2>&1 | tee "$RUN_DIR/first-search.log"`. Record `first-search.exit`. Opening has no search corpus; `/` finds late saved text, a later missing query shows no matches, and clearing then refreshing retains full text.
 - **Observe identity changes.** Run `G1_CAPTURE="$RUN_DIR/identity-capture" ./test/run-gui-tests.sh --headless pilish-gui-test-session-identity-observes-new-and-resume 2>&1 | tee "$RUN_DIR/identity.log"`. Record `identity.exit`. The fake stores sessions under a symlinked `TMPDIR` and reports resolved spellings after each switch. The observer receives exactly one initial notification, one after `C-c C-n` starts a new session, none after a reload that only changes the saved file's spelling, one after opening the original saved file, and one after reload refreshes a manually renamed buffer. Require `identity-after-new.el` and `identity-after-resume-and-rename.el` under `$RUN_DIR/identity-capture`.
 - **Reach a session through a symlinked directory.** Run `G1_CAPTURE="$RUN_DIR/alias-capture" ./test/run-gui-tests.sh --headless pilish-gui-test-symlinked-directory-reuses-session-pair 2>&1 | tee "$RUN_DIR/alias.log"`. Record `alias.exit`. The session starts through a symlink; the fake records the resolved cwd. `pilish-open-session-file` returns the same chat, `M-x pilish` from a file in the resolved directory shows it, the process is unchanged, the buffers keep the link spelling, and exactly one chat and one input exist for the directory. Require `alias-directory-one-pair.el` and `alias-directory-one-pair.png` under `$RUN_DIR/alias-capture`.
@@ -48,6 +51,7 @@ Preconditions:
 ## Gotchas
 
 - Environment discovery applies only to local cwds; remote projects retain munged per-host storage. An empty variable keeps default storage. Pi's standalone `sessionDir` settings file is still unread without a linked chat. A linked chat's saved-file directory remains authoritative, including for the menu's own session listing; this change does not add settings-file discovery there.
+- The deletion journey uses only disposable files and permanent deletion. Trash policy, live guards, and symlink checks have unit coverage.
 - The env-browser journey uses isolated local JSONL files and never starts Pi; it proves browser discovery and scope filtering, not CLI storage configuration or remote access.
 - The state-ownership journey controls delivery of real fake-Pi `get_state` responses to reproduce the interleaving. It calls the background thinking refresh directly; it does not cover the thinking selector's completion UI or claim that Pi replies out of order in every runtime.
 - The large browser scenario uses 2,000 synthetic rows in each browser. It enters the modes directly with session search already enabled and does not prove first-search disk loading or resume those rows.

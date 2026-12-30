@@ -383,9 +383,10 @@ Press =f= to toggle between all sessions and named sessions only.
 A ● marks sessions with a live Pilish process in this Emacs.  Neither
 the marker nor the deletion guard sees sessions running in another
 Emacs or a terminal.  Check those yourself before deleting a session.
-=d= deletes a closed session after confirming its title, project,
-and whether Emacs moves it to trash or deletes it permanently.
-Child forks are not deleted.
+Press =d= to mark a closed session with a =D= on the left.  Mark
+other rows with =d=, or press =u= to unmark the row at point.  Press
+=d= on any marked row to confirm deletion of all marked sessions.
+Child forks are not deleted unless you mark them too.
 
 See [[file:#session-browser-reference][Session browser views, search, and
 deletion]] for archive locations, view ordering, search scope, and the
@@ -603,7 +604,7 @@ the browser folding and parent commands described in
 browser, =RET= switches to the selected session.  In the tree browser,
 it continues from the selected turn.  Every documented browser key is
 rebound in motion state, including views, filters, folding, parent
-motion, search, scope, rename, delete, refresh, dispatch, and =RET=.
+motion, search, scope, rename, delete, unmark, refresh, dispatch, and =RET=.
 The Evil and evil-collection keymap stack does not swallow them (Evil's
 motion state owns =/=, =?= and the =g= prefix; evil-snipe's =f= / =t=
 are disabled in these buffers, mirroring the chat buffer's =f= fork
@@ -941,7 +942,8 @@ The browsers:
 | =t=       | sessions       | Toggle This project / All projects scope                                |
 | =f=       | sessions       | Named sessions only                                                     |
 | =f=       | tree           | Cycle filters.  =?= offers all five directly                            |
-| =r= / =d= | sessions       | Rename a session / delete a closed one                                  |
+| =r=       | sessions       | Rename a session                                                        |
+| =d= / =u= | sessions       | Mark for deletion (on a marked row, confirm all marks) / unmark         |
 | =l=       | tree           | Set or clear a label on a node                                          |
 | =g=       | sessions, tree | Refresh                                                                 |
 | =?=       | sessions, tree | Browser menu                                                            |
@@ -1243,7 +1245,7 @@ The three views have these ordering rules:
 - Most messages orders flat rows by the number of saved message
   records, tool results included, highest first.
 
-All-projects rows begin with a bounded project token in a fixed-width
+After any deletion mark, All-projects rows show a project token in a fixed-width
 field, then the live marker, connectors, and session title.  The
 token uses the project directory's name with a host prefix for remote
 sessions (=build-host:site=).  Projects with the same directory name
@@ -1285,14 +1287,22 @@ scope and shows no action hint.
 
 *** Deletion safety and file identity
 
-The confirmation follows =delete-by-moving-to-trash=.  Unsafe title,
+Marks belong to the current disk scan.  The header counts all marks,
+including folded or filtered rows.  A new scan (including =g=, a scope
+change, or the first full-text search) clears them.  Declining the
+prompt keeps the marks.
+
+For one session the prompt names its title and project.  For several
+it gives the total number of marked files.  Both prompts distinguish
+trash from permanent deletion according to =delete-by-moving-to-trash=.
+Unsafe title,
 project, and child-name characters are sanitized or replaced.  Long
 metadata is ellipsized so the consequence stays visible.
 
 Deletion acts on the selected archive pathname.  For a symlink,
 Emacs removes or trashes the link, not its target.  Live-session
 checks and child-fork matching use canonical alias identity.
-The prompt reports direct child forks from the full loaded archive
+The prompt reports unmarked direct child forks from the full loaded archive
 snapshot, with their count and up to three short titles.  Those files
 are not deleted.  They appear as roots if the parent is absent
 elsewhere in the archive, and their descendants stay attached.
@@ -1304,8 +1314,9 @@ rejects an observed canonical retarget, such as a symlink that now
 resolves to another target.  These checks do not lock files.  An
 independent writer can replace a path without changing its canonical
 spelling, or change it between the final check and =delete-file=.
-Cancellation or a deletion error keeps the current browser snapshot.
-Successful deletion refreshes it.
+Pilish rechecks the whole selection before removing any file.  If a file
+operation fails, deletion stops.  Files already removed are not restored.
+The browser refreshes if at least one file was removed.
 
 #+html: <a id="tree-continuation"></a>
 ** Tree navigation and draft protection

@@ -4357,6 +4357,8 @@ completes in-call."
 
 (ert-deftest pilish-test-session-browser-dispatch-binding ()
   "Session browser binds its direct delete and dispatch keys."
+  (should (eq (lookup-key pilish-session-browser-mode-map "u")
+              'pilish-session-browser-unmark))
   (should (eq (lookup-key pilish-session-browser-mode-map "d")
               'pilish-session-browser-delete))
   (should (eq (lookup-key pilish-session-browser-mode-map "?")
@@ -4375,6 +4377,7 @@ completes in-call."
          '(("RET" . pilish-session-browser-switch)
            ("r"   . pilish-session-browser-rename)
            ("d"   . pilish-session-browser-delete)
+           ("u"   . pilish-session-browser-unmark)
            ("s"   . pilish-session-browser-cycle-view)
            ("f"   . pilish-session-browser-toggle-named)
            ("t"   . pilish-session-browser-toggle-scope)
@@ -7304,9 +7307,9 @@ landed-elsewhere state all leave the window alone."
 
 ;;;; Session Delete
 
-(defun pilish-test--session-command-at-point
-    (item command &optional items prepare)
-  "Run COMMAND at ITEM's rendered session-browser section.
+(defun pilish-test--delete-session-at-point
+    (item &optional items prepare)
+  "Mark ITEM and request deletion at its rendered session-browser section.
 ITEMS, when non-nil, is the browser's complete loaded snapshot.
 PREPARE runs in the browser before rendering, for setting scope or
 filters without bypassing the observed command path."
@@ -7318,7 +7321,91 @@ filters without bypassing the observed command path."
     (goto-char (point-min))
     (search-forward (pilish--session-display-name item))
     (backward-char)
-    (funcall command)))
+    (pilish-session-browser-delete)
+    (pilish-session-browser-delete)))
+
+(ert-deftest pilish-test-session-delete-batch-confirmation ()
+  "One confirmation covers all marks, but not their unmarked children."
+  (with-temp-buffer
+    (pilish-session-browser-mode)
+    (let* ((root (pilish-test--make-temp-directory "pilish-batch-"))
+           (a (expand-file-name "a.jsonl" root))
+           (b (expand-file-name "b.jsonl" root))
+           (c (expand-file-name "c.jsonl" root))
+           (delete-by-moving-to-trash t)
+           prompt calls refreshed result)
+      (unwind-protect
+          (progn
+            (setq pilish--session-browser-items
+                  (list (list :path a :name "Parent")
+                        (list :path b :name "Child" :parentSessionPath a)
+                        (list :path c :name "Survivor" :parentSessionPath b)))
+            (pilish--session-browser-rerender)
+            (cl-letf (((symbol-function 'y-or-n-p)
+                       (lambda (text)
+                         (should-not prompt)
+                         (setq prompt text delete-by-moving-to-trash nil)
+                         t))
+                      ((symbol-function 'delete-file)
+                       (lambda (path trash)
+                         (should delete-by-moving-to-trash)
+                         (push (list path trash) calls)))
+                      ((symbol-function 'pilish--session-browser-fetch-and-render)
+                       (lambda () (should-not refreshed) (setq refreshed t))))
+              (dolist (title '("Parent" "Child"))
+                (goto-char (point-min))
+                (search-forward title)
+                (pilish-session-browser-delete)
+                (should-not prompt)
+                (should-not calls))
+              (goto-char (point-min))
+              (search-forward "Parent")
+              (setq result (pilish-session-browser-delete)))
+            (should (string-prefix-p "Move 2 marked session files to trash" prompt))
+            (should (string-match-p "1 direct child session" prompt))
+            (should (string-match-p "Survivor" prompt))
+            (should-not (string-match-p "\"Child\"" prompt))
+            (should (equal result "Pi: Moved 2 session files to trash"))
+            (should (equal (sort calls (lambda (x y) (string< (car x) (car y))))
+                           (list (list a t) (list b t))))
+            (should refreshed))
+        (delete-directory root t)))))
+
+(ert-deftest pilish-test-session-delete-batch-revalidates-before-first-delete ()
+  "A newly live target blocks the whole batch; partial errors refresh once."
+  (with-temp-buffer
+    (pilish-session-browser-mode)
+    (let* ((a (make-temp-file "pilish-mark-a-"))
+           (b (make-temp-file "pilish-mark-b-"))
+           (live nil) (calls 0) (refreshes 0))
+      (unwind-protect
+          (progn
+            (setq pilish--session-browser-items
+                  (list (list :path a :name "First") (list :path b :name "Second")))
+            (pilish--session-browser-rerender)
+            (dolist (title '("First" "Second"))
+              (goto-char (point-min))
+              (search-forward title)
+              (pilish-session-browser-delete))
+            (cl-letf (((symbol-function 'pilish--browse-ensure-session-closed)
+                       (lambda (key) (when (equal key live) (user-error "Live"))))
+                      ((symbol-function 'delete-file)
+                       (lambda (&rest _)
+                         (when (= (cl-incf calls) 2) (signal 'file-error '("Failed")))))
+                      ((symbol-function 'pilish--session-browser-fetch-and-render)
+                       (lambda () (cl-incf refreshes)))
+                      ((symbol-function 'y-or-n-p)
+                       (lambda (_prompt)
+                         (setq live (unless live (pilish--canonical-session-path a)))
+                         t)))
+              (should-error (pilish-session-browser-delete) :type 'user-error)
+              (should (= calls refreshes 0))
+              (setq live 'retry)
+              (should-error (pilish-session-browser-delete) :type 'file-error)
+              (should (= calls 2))
+              (should (= refreshes 1))))
+        (delete-file a)
+        (delete-file b)))))
 
 (ert-deftest pilish-test-session-delete-trash-context-and-side-effects ()
   "Trash confirmation names the session/project and performs that operation."
@@ -7347,8 +7434,8 @@ filters without bypassing the observed command path."
                     ((symbol-function 'message)
                      (lambda (fmt &rest args)
                        (push (apply #'format fmt args) messages))))
-            (pilish-test--session-command-at-point
-             item #'pilish-session-browser-delete))
+            (pilish-test--delete-session-at-point
+             item))
           (should (string-prefix-p "Move session file to trash" prompt))
           (should (string-match-p "Disposable session" prompt))
           (should (string-match-p (regexp-quote "project \"acme\"")
@@ -7391,8 +7478,8 @@ filters without bypassing the observed command path."
                     ((symbol-function 'message)
                      (lambda (fmt &rest args)
                        (push (apply #'format fmt args) messages))))
-            (pilish-test--session-command-at-point
-             item #'pilish-session-browser-delete nil
+            (pilish-test--delete-session-at-point
+             item nil
              (lambda () (setq pilish--session-browser-scope 'all))))
           (should (string-prefix-p "Permanently delete session file" prompt))
           (should (string-match-p "Old investigation" prompt))
@@ -7431,13 +7518,13 @@ filters without bypassing the observed command path."
         (let ((delete-by-moving-to-trash nil))
           (cl-letf (((symbol-function 'y-or-n-p)
                      (lambda (text) (setq prompt-a text) nil)))
-            (pilish-test--session-command-at-point
-             item-a #'pilish-session-browser-delete nil
+            (pilish-test--delete-session-at-point
+             item-a nil
              (lambda () (setq pilish--session-browser-scope 'all))))
           (cl-letf (((symbol-function 'y-or-n-p)
                      (lambda (text) (setq prompt-b text) nil)))
-            (pilish-test--session-command-at-point
-             item-b #'pilish-session-browser-delete nil
+            (pilish-test--delete-session-at-point
+             item-b nil
              (lambda () (setq pilish--session-browser-scope 'current))))
           ;; The first-message fallback remains recognizable, but its
           ;; newline and bidi control cannot forge the confirmation.
@@ -7488,8 +7575,8 @@ filters without bypassing the observed command path."
                  (lambda (text) (setq prompt text) nil))
                 ((symbol-function 'delete-file)
                  (lambda (&rest args) (push args delete-calls))))
-        (pilish-test--session-command-at-point
-         parent #'pilish-session-browser-delete
+        (pilish-test--delete-session-at-point
+         parent
          (list parent child-a child-b child-c)
          (lambda () (setq pilish--session-browser-scope 'all)))))
     (should (string-prefix-p "Permanently delete session file" prompt))
@@ -7572,8 +7659,8 @@ filters without bypassing the observed command path."
                       ((symbol-function 'pilish--session-browser-fetch-and-render)
                        (lambda () (cl-incf refreshes)))
                       ((symbol-function 'message) #'ignore))
-              (pilish-test--session-command-at-point
-               parent-item #'pilish-session-browser-delete items)))
+              (pilish-test--delete-session-at-point
+               parent-item items)))
           (should (string-match-p "2 direct child sessions" prompt))
           (should (string-match-p "Alias child" prompt))
           (should (string-match-p "Direct child" prompt))
@@ -7627,8 +7714,8 @@ filters without bypassing the observed command path."
                         'pilish--session-browser-fetch-and-render)
                        #'ignore)
                       ((symbol-function 'message) #'ignore))
-              (pilish-test--session-command-at-point
-               parent-item #'pilish-session-browser-delete
+              (pilish-test--delete-session-at-point
+               parent-item
                (list parent-item child-item))))
           (should-not (file-symlink-p link))
           (should (file-exists-p target))
@@ -7677,6 +7764,7 @@ filters without bypassing the observed command path."
       (goto-char (point-min))
       (search-forward "Many-child parent")
       (backward-char)
+      (pilish-session-browser-delete)
       (cl-letf (((symbol-function 'pilish--session-display-name)
                  (lambda (item)
                    (if (memq item children)
@@ -7707,8 +7795,8 @@ filters without bypassing the observed command path."
                      (lambda (text) (setq prompt text) nil))
                     ((symbol-function 'delete-file)
                      (lambda (&rest args) (push args delete-calls))))
-            (pilish-test--session-command-at-point
-             parent-item #'pilish-session-browser-delete
+            (pilish-test--delete-session-at-point
+             parent-item
              (list parent-item child-item)
              (lambda ()
                (setq pilish--session-browser-named-only t
@@ -7746,18 +7834,18 @@ and an invisible cwd component must not enter the prompt verbatim."
          alice-prompt bob-prompt invisible-prompt)
     (cl-letf (((symbol-function 'y-or-n-p)
                (lambda (text) (setq alice-prompt text) nil)))
-      (pilish-test--session-command-at-point
-       alice #'pilish-session-browser-delete items
+      (pilish-test--delete-session-at-point
+       alice items
        (lambda () (setq pilish--session-browser-scope 'all))))
     (cl-letf (((symbol-function 'y-or-n-p)
                (lambda (text) (setq bob-prompt text) nil)))
-      (pilish-test--session-command-at-point
-       bob #'pilish-session-browser-delete items
+      (pilish-test--delete-session-at-point
+       bob items
        (lambda () (setq pilish--session-browser-scope 'all))))
     (cl-letf (((symbol-function 'y-or-n-p)
                (lambda (text) (setq invisible-prompt text) nil)))
-      (pilish-test--session-command-at-point
-       invisible #'pilish-session-browser-delete items
+      (pilish-test--delete-session-at-point
+       invisible items
        (lambda () (setq pilish--session-browser-scope 'all))))
     (let ((context
            (lambda (prompt)
@@ -7792,8 +7880,8 @@ and an invisible cwd component must not enter the prompt verbatim."
                      (lambda (&rest args) (push args delete-calls)))
                     ((symbol-function 'pilish--session-browser-fetch-and-render)
                      (lambda () (setq refreshes (1+ refreshes)))))
-            (pilish-test--session-command-at-point
-             item #'pilish-session-browser-delete))
+            (pilish-test--delete-session-at-point
+             item))
           (should (file-exists-p path))
           (should-not delete-calls)
           (should (= refreshes 0)))
@@ -7812,6 +7900,7 @@ and an invisible cwd component must not enter the prompt verbatim."
           (pilish--session-browser-rerender)
           (goto-char (point-min))
           (search-forward "Keep on error")
+          (pilish-session-browser-delete)
           (let ((before (buffer-string))
                 (delete-by-moving-to-trash nil))
             (cl-letf (((symbol-function 'y-or-n-p) (lambda (_prompt) t))
@@ -7864,8 +7953,8 @@ and an invisible cwd component must not enter the prompt verbatim."
              (equal
               (error-message-string
                (should-error
-                (pilish-test--session-command-at-point
-                 item #'pilish-session-browser-delete)
+                (pilish-test--delete-session-at-point
+                 item)
                 :type 'user-error))
               (format "Session is open in %s — close it first"
                       (buffer-name chat-buf)))))
@@ -7910,8 +7999,8 @@ and an invisible cwd component must not enter the prompt verbatim."
                     ((symbol-function 'pilish--session-browser-fetch-and-render)
                      (lambda () (setq refreshes (1+ refreshes)))))
             (should-error
-             (pilish-test--session-command-at-point
-              item #'pilish-session-browser-delete)
+             (pilish-test--delete-session-at-point
+              item)
              :type 'user-error))
           (should (= prompted 1))
           (should-not delete-calls)
@@ -7956,8 +8045,8 @@ and an invisible cwd component must not enter the prompt verbatim."
              (equal
               (error-message-string
                (should-error
-                (pilish-test--session-command-at-point
-                 item #'pilish-session-browser-delete)
+                (pilish-test--delete-session-at-point
+                 item)
                 :type 'user-error))
               "Selected session changed while awaiting confirmation")))
           (should-not delete-calls)
